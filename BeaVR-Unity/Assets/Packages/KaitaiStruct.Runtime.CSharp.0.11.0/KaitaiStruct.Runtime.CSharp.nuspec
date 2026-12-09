@@ -1,0 +1,21 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
+  <metadata>
+    <id>KaitaiStruct.Runtime.CSharp</id>
+    <version>0.11.0</version>
+    <authors>Kaitai.Struct.Runtime</authors>
+    <license type="expression">MIT</license>
+    <licenseUrl>https://licenses.nuget.org/MIT</licenseUrl>
+    <icon>icon.png</icon>
+    <readme>README.md</readme>
+    <projectUrl>https://kaitai.io/</projectUrl>
+    <description>This library implements Kaitai Struct API for C#.</description>
+    <releaseNotes>Update to version 0.11</releaseNotes>
+    <copyright>Copyright © Kaitai Project 2016-2025</copyright>
+    <tags>Kaitai Struct File-Format Binary Protocols</tags>
+    <repository type="git" url="https://github.com/kaitai-io/kaitai_struct_csharp_runtime" commit="241b2d610a60429856ab63ea0606e211fd966c89" />
+    <dependencies>
+      <group targetFramework=".NETStandard2.0" />
+    </dependencies>
+  </metadata>
+</package>

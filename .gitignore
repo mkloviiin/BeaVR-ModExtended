@@ -1,0 +1,42 @@
+### Whitelist: only what is needed to open the project in Unity ###
+
+# Repo root: ignore everything except these
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/BeaVR-Unity/
+
+# Unity project: keep only Assets, Packages, ProjectSettings and README
+/BeaVR-Unity/*
+!/BeaVR-Unity/Assets/
+!/BeaVR-Unity/Packages/
+!/BeaVR-Unity/ProjectSettings/
+!/BeaVR-Unity/README.md
+
+# Unity auto-recovery scenes
+/BeaVR-Unity/Assets/_Recovery/
+/BeaVR-Unity/Assets/_Recovery.meta
+
+### General ###
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Build output (upload builds as GitHub Releases instead)
+*.apk
+*.aab
+*.unitypackage
+
+# Logs / crash reports
+*.log
+*.stacktrace
+
+# Large media
+*.psd
+*.mp4
+*.mov
+
+# NOTE: *.dll is intentionally NOT ignored, because the NuGet packages in
+# Assets/Packages (NetMQ, AsyncIO, ...) need their DLLs to compile.
