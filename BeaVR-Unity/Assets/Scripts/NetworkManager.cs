@@ -21,6 +21,12 @@ public class NetworkConfiguration
     public string LeftHandPortNum;
     public string ButtonsPortNum;
 
+    public string arms = "both";
+    public bool sendKeypoints = false;
+
+    public bool UsesLeftArm => arms != "right";
+    public bool UsesRightArm => arms != "left";
+
     public bool isIPAllocated()
     {
         if (String.Equals(IPAddress, "undefined"))
@@ -157,16 +163,23 @@ public class NetworkManager : MonoBehaviour
 
     void Start()
     {
-        var jsonFile = Resources.Load<TextAsset>("Configurations/Network");
-        netConfig = JsonUtility.FromJson<NetworkConfiguration>(jsonFile.text);
+        LoadProfile();
+        RobotProfiles.Changed += LoadProfile;
+    }
+
+    void OnDestroy()
+    {
+        RobotProfiles.Changed -= LoadProfile;
+    }
+
+    private void LoadProfile()
+    {
+        netConfig = RobotProfiles.GetActiveConfiguration();
 
         if (PlayerPrefs.HasKey(SaveAndReturnIP.PlayerPrefsKey))
             netConfig.IPAddress = PlayerPrefs.GetString(SaveAndReturnIP.PlayerPrefsKey);
 
-        if (!netConfig.isIPAllocated())
-            IPNotFound = true;
-        else
-            IPNotFound = false;        
+        IPNotFound = !netConfig.isIPAllocated();
     }
 
     void Update()

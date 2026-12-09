@@ -1,29 +1,25 @@
 using UnityEngine;
-using UnityEngine.UI;
 using TMPro;
 
-public class HandMultiplierDisplay : MonoBehaviour
+public class CurrentHandMultiplier : MonoBehaviour
 {
-    [SerializeField] private Slider slider;
     [SerializeField] private TMP_Text valueText;
-    [SerializeField] private float stepSize = 0.1f;
+    [SerializeField] private string label = "Scale:";
 
-    private void Start()
+    private void OnEnable()
     {
-        float initialValue = Snap(slider.value);
-        valueText.text = $"HandMultiplier: {initialValue}";
-
-        slider.onValueChanged.AddListener(OnSliderChanged);
+        MotionScale.Changed += Show;
+        Show(MotionScale.Value);
     }
 
-    private void OnSliderChanged(float rawValue)
+    private void OnDisable()
     {
-        float snapped = Snap(rawValue);
-        valueText.text = $"Hand Multiplier: {snapped:F2}";
+        MotionScale.Changed -= Show;
     }
 
-    private float Snap(float value)
+    private void Show(float value)
     {
-        return Mathf.Round(value / stepSize) * stepSize;
+        if (valueText != null)
+            valueText.text = $"{label} {MotionScale.Format(value)}";
     }
 }

@@ -81,15 +81,8 @@ public class NetMQController : MonoBehaviour
     {
         try
         {
-            TextAsset configFile = Resources.Load<TextAsset>("Configurations/Network");
-            if (configFile == null)
-            {
-                Debug.LogError("NetMQController: Failed to load Network.json");
-                return;
-            }
-            
-            var configJson = JsonUtility.FromJson<NetworkSettings>(configFile.text);
-            
+            var configJson = RobotProfiles.GetActiveConfiguration();
+
             rightKeypointPort = configJson.rightkeyptPortNum;
             leftKeypointPort = configJson.leftkeyptPortNum;
             resolutionPort = configJson.resolutionPortNum;
@@ -100,7 +93,7 @@ public class NetMQController : MonoBehaviour
             buttonsPort = configJson.ButtonsPortNum;
 
 
-            Debug.Log("NetMQController: Network ports loaded from JSON");
+            Debug.Log($"NetMQController: ports loaded from profile '{RobotProfiles.ActiveName}'");
         }
         catch (Exception e)
         {
@@ -162,6 +155,7 @@ public class NetMQController : MonoBehaviour
         try
         {
             Debug.Log("NetMQController: Creating standard sockets...");
+            LoadNetworkConfig();
             
             string prefsIP = PlayerPrefs.GetString(SaveAndReturnIP.PlayerPrefsKey, string.Empty);
             if (!string.IsNullOrEmpty(prefsIP))
@@ -489,22 +483,3 @@ public class NetMQController : MonoBehaviour
         }
     }
 }
-
-[Serializable]
-public class NetworkSettings
-{
-    public string IPAddress;
-    public string rightkeyptPortNum;
-    public string leftkeyptPortNum;
-    public string camPortNum;
-    public string graphPortNum;
-    public string resolutionPortNum;
-    public string PausePortNum;
-    public string LeftPausePortNum;
-    public string RightPausePortNum;
-    public string HeadPortNum;
-
-    public string RightHandPortNum;
-    public string LeftHandPortNum;
-    public string ButtonsPortNum;
-} 

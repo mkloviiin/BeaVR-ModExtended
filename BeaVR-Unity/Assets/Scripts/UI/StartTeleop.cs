@@ -1,7 +1,7 @@
 using System.Collections;
 using UnityEngine;
 
-public class StartTeleopButton : MonoBehaviour
+public class StartTeleop : MonoBehaviour
 {
     [Header("References")]
     public NetworkManager networkManager;

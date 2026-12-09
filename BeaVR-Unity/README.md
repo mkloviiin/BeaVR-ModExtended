@@ -14,8 +14,8 @@ Assets/
 │   ├── MainScene.unity                  # The app (only scene in the build)
 │   └── HandsDemoScene.unity             # Hand tracking demo from the original project
 ├── Scripts/
-│   ├── ControllerSender.cs              # Controller pose, triggers and buttons
-│   ├── TeleopSessionManager.cs          # Session start/exit, pause, X button
+│   ├── ControllerSender.cs              # Pose + triggers/buttons (controllers) or closure/keypoints (hands)
+│   ├── TeleopSessionManager.cs          # Session, input mode lock, pause (X / menu gesture), sockets
 │   ├── NetworkManager.cs                # Network.json + address building
 │   ├── GraphStream.cs                   # Incoming graph stream
 │   ├── SimpleLaser.cs                   # Menu laser pointer
@@ -28,7 +28,17 @@ Assets/
 │   │   ├── CameraOneStreamer.cs         # Camera display (mono / stereo)
 │   │   └── JpegStreamReceiver.cs        # Background JPEG receiver (keeps newest frame)
 │   ├── Gesture Detection/
-│   │   └── GestureDetectorXR.cs         # Original hand tracking input
+│   │   └── GestureDetectorXR.cs         # Original hand tracking input (kept, disabled at startup)
+│   ├── Input/
+│   │   ├── InputMode.cs                 # Auto / Controllers / Hands preference and resolution
+│   │   └── HandInput.cs                 # XR Hands: hand closure, keypoints, menu gesture
+│   ├── Settings/
+│   │   ├── RobotProfiles.cs             # Loads Default + JSON profiles, active profile
+│   │   ├── MotionScale.cs               # Shared motion scale value (PlayerPrefs)
+│   │   ├── SettingsPanel.cs             # Settings canvas: profile selector and port list
+│   │   └── ProfileSummaryLabel.cs       # "Robot profile: X" label in the main menu
+│   ├── Editor/
+│   │   └── MenuBuilder.cs               # Menu BeaVR > Build Menus (Settings + Pause)
 │   └── UI/                              # IP input, canvas switching, toasts, slider
 ├── Resources/
 │   ├── Configurations/Network.json      # Ports (IP is set in the app)
@@ -49,9 +59,11 @@ Assets/
 | `NetworkConfigsLoader/Sender_Right` | `ControllerSender` (`isLeftHand = false`) | Right controller |
 | `NetworkConfigsLoader/Sender_Left` | `ControllerSender` (`isLeftHand = true`) | Left controller |
 | `TeleopSessionManager` | `TeleopSessionManager` | Session state and X button |
-| `GestureDetector` | `GestureDetectorXR` | Hand tracking; disabled during the session |
+| `GestureDetector` | `GestureDetectorXR` | Original gesture input; `TeleopSessionManager` disables it at startup |
 | `MainMenu` | `StartTeleop`, `CanvasSwitch`, ... | Start button, IP button, hand multiplier slider |
 | `IPChangeCanvas` | `IPFieldManager`, `SaveAndReturnIP`, `ToastManager` | IP entry with validation |
+| `PauseCanvas` | `FaceUserOnEnable` | Resume / Return to menu while paused in hand mode (built with the editor menu) |
+| `SettingsCanvas` | `SettingsPanel` | Robot profile selector and port list (built with the editor menu) |
 | `[BuildingBlock] Passthrough` | - | Passthrough background |
 
 `NetMQController` is not in the scene: it is a singleton created on first access (`NetMQController.Instance`) and marked `DontDestroyOnLoad`.
@@ -86,7 +98,13 @@ X hold 1.5 s  ──► TeleopSessionManager.ExitTeleopSession()
 
 ## Configuration
 
-**Ports:** `Assets/Resources/Configurations/Network.json`. Keep `"IPAddress": "undefined"` in the repo; the real IP is entered in the app and stored in `PlayerPrefs`.
+**Ports:** `Assets/Resources/Configurations/Network.json` is the `Default` profile. Other profiles are JSON files in `Application.persistentDataPath/profiles/` that override only the keys they contain. `NetworkManager` and `NetMQController` read ports through `RobotProfiles.GetActiveConfiguration()`; `NetMQController` reloads them every time it creates the sockets.
+
+**Settings and pause panels:** if `SettingsCanvas` or `PauseCanvas` is missing from the scene, run **BeaVR > Build Menus (Settings + Pause)** with `MainScene` open and save the scene. It clones `IPChangeCanvas` (so it keeps the ray interaction setup), adds the profile selector and port list, adds a **Settings** button to the main menu, and replaces the static port texts of the main menu with the active profile name. It also creates `PauseCanvas` and assigns it to `TeleopSessionManager.pauseCanvas`. Running it again rebuilds both panels.
+
+**Motion scale:** `ControllerSender` sends `anchorOut + (current - anchorIn) * MotionScale.Value`. Both anchors reset to the current position when the sender is unpaused (session start or resume), so 1.0x is identical to the raw pose. If the scale changes mid-session, it re-anchors at the last sent position to avoid a jump.
+
+**IP:** keep `"IPAddress": "undefined"` in the repo; the real IP is entered in the app and stored in `PlayerPrefs`.
 
 **Tunable values in the Inspector:**
 
@@ -98,6 +116,28 @@ X hold 1.5 s  ──► TeleopSessionManager.ExitTeleopSession()
 | `CameraOneStreamer` | `logStats` | on |
 | `ControllerSender` | `controllerAnchor` | Controller anchor of the camera rig |
 | `HeadTrackingSender` | `headCamera` | `CenterEyeAnchor` |
+
+---
+
+## Input modes
+
+`TeleopSessionManager.StartTeleopSession()` resolves the input once with `InputMode.Resolve()` (preference from Settings; `Auto` uses `OVRInput.GetActiveController()`) and calls `ControllerSender.Configure()` on both senders. The mode stays fixed until the session ends.
+
+| | Controllers | Hands |
+|---|---|---|
+| Pose source | `controllerAnchor` | `handAnchor` (defaults to the parent `*HandAnchor`) with `handRotationOffset` |
+| Grasp | `INDEX_<side>` from the index trigger | `INDEX_<side>` from finger flexion |
+| Other inputs | Grip, A/B/Y, thumbstick click | - |
+| Pause / exit | X short / X hold | Menu gesture / pause panel |
+| Safety | - | Auto-pause if a used hand loses tracking (`trackingLossSeconds`) |
+
+**Hand closure:** for index, middle, ring and little fingers, `HandInput` adds the angles between consecutive bones (metacarpal -> tip) and maps the sum from `openCurlDegrees` (30) to `closedCurlDegrees` (200) to 0-1, then averages the four fingers. Tune both values on the `ControllerSender` components if your open hand does not reach 0 or your fist does not reach 1.
+
+**Hand pose orientation:** the hand anchor orientation can differ from the controller orientation the server was written for. If the robot wrist is rotated in hand mode, adjust `handRotationOffset` (Euler degrees) on each `ControllerSender`.
+
+**Joint data:** XR Hands (`XRHandSubsystem`, OpenXR Hand Tracking feature). The menu gesture and system-gesture state come from `MetaAimHand` (Meta Hand Tracking Aim feature), with `OVRInput.Button.Start` as fallback.
+
+**Sockets:** `GestureDetectorXR` used to create the sockets and also reacted to pinches in the main menu (sending `Pause: High` and keypoints outside a session). It is now disabled at startup; `TeleopSessionManager` creates the sockets 2 s after startup (so the server receives `Pause: Low` from the menu) and recreates them at every session start with the active profile.
 
 ---
 

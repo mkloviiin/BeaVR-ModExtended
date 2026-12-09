@@ -12,5 +12,7 @@
   "HeadPortNum": "8115",  
   "RightHandPortNum": "8117",
   "ButtonsPortNum": "8119",
-  "LeftHandPortNum": "8121"
+  "LeftHandPortNum": "8121",
+  "arms": "both",
+  "sendKeypoints": false
 }

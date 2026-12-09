@@ -1,38 +1,28 @@
 using UnityEngine;
 using UnityEngine.UI;
 
-public class HandMultiplierSaver : MonoBehaviour
+public class HandMultiplierSliderHandler : MonoBehaviour
 {
     [SerializeField] private Slider slider;
 
-    [SerializeField] private string prefsKey = "HandMultiplier";
-    [SerializeField] private float stepSize = 0.1f;
-    [SerializeField] private float defaultValue = 1.6f;
+    private void Awake()
+    {
+        if (slider == null) slider = GetComponent<Slider>();
+        slider.minValue = MotionScale.Min;
+        slider.maxValue = MotionScale.Max;
+        slider.wholeNumbers = false;
+        slider.SetValueWithoutNotify(MotionScale.Value);
+        slider.onValueChanged.AddListener(SaveFromSlider);
+    }
+
+    private void OnDestroy()
+    {
+        if (slider != null) slider.onValueChanged.RemoveListener(SaveFromSlider);
+    }
 
     public void SaveFromSlider(float rawValue)
     {
-        float snapped = Snap(rawValue);
-        PlayerPrefs.SetFloat(prefsKey, snapped);
-        PlayerPrefs.Save();
-    }
-
-    private void Start()
-    {
-        float savedValue = PlayerPrefs.GetFloat(prefsKey, defaultValue);
-        slider.SetValueWithoutNotify(Snap(savedValue));
-
-        slider.onValueChanged.AddListener(OnSliderChanged);
-    }
-
-    private void OnSliderChanged(float rawValue)
-    {
-        float snapped = Snap(rawValue);
-        PlayerPrefs.SetFloat(prefsKey, snapped);
-        PlayerPrefs.Save();
-    }
-
-    private float Snap(float value)
-    {
-        return Mathf.Round(value / stepSize) * stepSize;
+        MotionScale.Value = rawValue;
+        slider.SetValueWithoutNotify(MotionScale.Value);
     }
 }

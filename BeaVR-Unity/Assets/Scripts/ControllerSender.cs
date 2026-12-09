@@ -3,40 +3,95 @@ using System.Globalization;
 
 public class ControllerSender : MonoBehaviour
 {
-    [Header("Configuraci�n")]
+    [Header("Settings")]
     public bool isLeftHand = false;
 
-    [Header("Referencias")]
+    [Header("References")]
     public Transform controllerAnchor;
 
+    [Tooltip("Transform followed in hand tracking mode. Defaults to the parent hand anchor of the controller anchor.")]
+    public Transform handAnchor;
+
+    [Header("Hand tracking")]
+    [Tooltip("Rotation applied to the hand pose so it matches the controller orientation the server expects.")]
+    public Vector3 handRotationOffset = Vector3.zero;
+
+    [Tooltip("Total finger flexion (degrees) considered fully open.")]
+    public float openCurlDegrees = 30f;
+
+    [Tooltip("Total finger flexion (degrees) considered fully closed.")]
+    public float closedCurlDegrees = 200f;
+
+    [Tooltip("Seconds without tracking before the hand is reported as lost.")]
+    public float trackingLossSeconds = 0.25f;
+
+    private const float AnalogChangeThreshold = 0.02f;
+    private const string KeypointMarker = "relative";
+
     private string topicPose;
+    private string topicKeypoints;
     private string topicButtons = "Buttons";
     private OVRInput.Controller controllerType;
 
     private float lastIndexTriggerVal = -1.0f;
     private float lastHandTriggerVal = -1.0f;
 
+    private ActiveInput input = ActiveInput.Controllers;
+    private bool sendKeypoints;
+    private float untrackedTime;
+
     private bool _isPaused = true;
     public bool IsPaused
     {
         get { return _isPaused; }
-        set { _isPaused = value; }
+        set
+        {
+            if (_isPaused && !value) needsAnchor = true;
+            _isPaused = value;
+        }
     }
+
+    public bool TrackingLost { get; private set; }
+
+    private bool needsAnchor = true;
+    private Vector3 inputAnchor;
+    private Vector3 outputAnchor;
+    private Vector3 lastSentPosition;
+    private float anchorScale;
 
     void Start()
     {
         if (isLeftHand)
         {
             topicPose = "LeftHandPose";
+            topicKeypoints = "LeftHand";
             controllerType = OVRInput.Controller.LTouch;
             if (controllerAnchor == null) controllerAnchor = GameObject.Find("LeftControllerAnchor")?.transform;
         }
         else
         {
             topicPose = "RightHandPose";
+            topicKeypoints = "RightHand";
             controllerType = OVRInput.Controller.RTouch;
             if (controllerAnchor == null) controllerAnchor = GameObject.Find("RightControllerAnchor")?.transform;
         }
+
+        if (handAnchor == null && controllerAnchor != null)
+        {
+            Transform parent = controllerAnchor.parent;
+            handAnchor = parent != null && parent.name.EndsWith("HandAnchor") ? parent : controllerAnchor;
+        }
+    }
+
+    public void Configure(ActiveInput activeInput, NetworkConfiguration profile)
+    {
+        input = activeInput;
+        sendKeypoints = profile != null && profile.sendKeypoints;
+        lastIndexTriggerVal = -1.0f;
+        lastHandTriggerVal = -1.0f;
+        untrackedTime = 0f;
+        TrackingLost = false;
+        needsAnchor = true;
     }
 
     void Update()
@@ -49,21 +104,74 @@ public class ControllerSender : MonoBehaviour
             NetMQController.Instance.SendMessage("Pause", pauseState);
         }
 
-        if (_isPaused) return;
+        if (_isPaused)
+        {
+            untrackedTime = 0f;
+            TrackingLost = false;
+            return;
+        }
+
+        if (input == ActiveInput.Hands)
+        {
+            UpdateHand();
+            return;
+        }
 
         if (controllerAnchor == null) return;
 
-        SendPose();
+        SendPose(controllerAnchor, Quaternion.identity);
 
         CheckAnalogTriggers();
 
         CheckPhysicalButtons();
     }
 
-    void SendPose()
+    void UpdateHand()
     {
-        Vector3 p = controllerAnchor.position;
-        Quaternion r = controllerAnchor.rotation;
+        if (!HandInput.IsTracked(isLeftHand))
+        {
+            untrackedTime += Time.unscaledDeltaTime;
+            TrackingLost = untrackedTime >= trackingLossSeconds;
+            return;
+        }
+
+        untrackedTime = 0f;
+        TrackingLost = false;
+
+        if (isLeftHand && HandInput.IsSystemGestureActive(true)) return;
+
+        if (handAnchor != null)
+            SendPose(handAnchor, Quaternion.Euler(handRotationOffset));
+
+        if (HandInput.TryGetClosure(isLeftHand, openCurlDegrees, closedCurlDegrees, out float closure))
+            SendAnalog("INDEX", closure, ref lastIndexTriggerVal);
+
+        if (sendKeypoints && HandInput.TryBuildKeypointMessage(isLeftHand, KeypointMarker, out string keypoints))
+            NetMQController.Instance.SendMessage(topicKeypoints, keypoints);
+    }
+
+    void SendPose(Transform source, Quaternion rotationOffset)
+    {
+        Vector3 current = source.position;
+        float scale = MotionScale.Value;
+
+        if (needsAnchor)
+        {
+            inputAnchor = current;
+            outputAnchor = current;
+            anchorScale = scale;
+            needsAnchor = false;
+        }
+        else if (!Mathf.Approximately(scale, anchorScale))
+        {
+            inputAnchor = current;
+            outputAnchor = lastSentPosition;
+            anchorScale = scale;
+        }
+
+        Vector3 p = outputAnchor + (current - inputAnchor) * scale;
+        lastSentPosition = p;
+        Quaternion r = source.rotation * rotationOffset;
 
         string data = string.Format(CultureInfo.InvariantCulture,
             "{0:F4},{1:F4},{2:F4},{3:F4},{4:F4},{5:F4},{6:F4}",
@@ -74,23 +182,18 @@ public class ControllerSender : MonoBehaviour
 
     void CheckAnalogTriggers()
     {
+        SendAnalog("INDEX", OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, controllerType), ref lastIndexTriggerVal);
+        SendAnalog("HAND", OVRInput.Get(OVRInput.Axis1D.PrimaryHandTrigger, controllerType), ref lastHandTriggerVal);
+    }
+
+    void SendAnalog(string name, float value, ref float lastValue)
+    {
+        if (Mathf.Abs(value - lastValue) <= AnalogChangeThreshold) return;
+
         string sidePrefix = isLeftHand ? "LEFT" : "RIGHT";
-
-        float currentIndex = OVRInput.Get(OVRInput.Axis1D.PrimaryIndexTrigger, controllerType);
-        if (Mathf.Abs(currentIndex - lastIndexTriggerVal) > 0.02f)
-        {
-            string msg = string.Format(CultureInfo.InvariantCulture, "INDEX_{0}:{1:F2}", sidePrefix, currentIndex);
-            NetMQController.Instance.SendMessage(topicButtons, msg);
-            lastIndexTriggerVal = currentIndex;
-        }
-
-        float currentHand = OVRInput.Get(OVRInput.Axis1D.PrimaryHandTrigger, controllerType);
-        if (Mathf.Abs(currentHand - lastHandTriggerVal) > 0.02f)
-        {
-            string msg = string.Format(CultureInfo.InvariantCulture, "HAND_{0}:{1:F2}", sidePrefix, currentHand);
-            NetMQController.Instance.SendMessage(topicButtons, msg);
-            lastHandTriggerVal = currentHand;
-        }
+        string msg = string.Format(CultureInfo.InvariantCulture, "{0}_{1}:{2:F2}", name, sidePrefix, value);
+        NetMQController.Instance.SendMessage(topicButtons, msg);
+        lastValue = value;
     }
 
     void CheckPhysicalButtons()
