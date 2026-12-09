@@ -87,8 +87,13 @@ Analog values are only sent when they change by more than 0.02.
 
 | Channel | Port | Content |
 |---------|------|---------|
-| Camera | 10505 | JPEG frames (multipart: `[topic, jpeg]`) |
+| Camera (left / mono) | 10505 | JPEG frames (multipart: `[topic, jpeg]`) |
+| Camera (right) | 10506 | JPEG frames (multipart: `[topic, jpeg]`), optional |
 | Graph | 15001 | JPEG frames (multipart: `[topic, jpeg]`) |
+
+**Mono / stereo:** the display switches automatically. If frames arrive on the right camera port, each eye sees its own camera (stereo). If not, both eyes see the 10505 image (mono). The panel adapts to the image aspect ratio.
+
+The server should publish with a small send queue (`SNDHWM = 1`) so old frames are dropped instead of queued. See `tools/stereo_test_publisher.py` for a reference publisher that also works as a test without a robot.
 
 The original hand-tracking channels (`RightHand` 8087, `LeftHand` 8110, `Resolution` 8095) are still created but are not used in controller mode.
 

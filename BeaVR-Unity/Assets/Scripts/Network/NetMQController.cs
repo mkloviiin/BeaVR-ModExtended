@@ -42,7 +42,25 @@ public class NetMQController : MonoBehaviour
     private float lastLogTime = 0f;
     
     private Dictionary<string, int> socketFailCounts = new Dictionary<string, int>();
-    
+    private Dictionary<string, float> socketFirstFailTime = new Dictionary<string, float>();
+    private Dictionary<string, float> socketLastReconnectTime = new Dictionary<string, float>();
+
+    private const float ReconnectAfterFailingSeconds = 2f;
+
+    private const int StreamSendHighWatermark = 2;
+    private const int EventSendHighWatermark = 100;
+
+    private static bool IsEventChannel(string socketName)
+    {
+        return socketName == "Buttons" || socketName == "Resolution";
+    }
+
+    private static void ConfigureSocket(PushSocket socket, string socketName)
+    {
+        socket.Options.SendHighWatermark = IsEventChannel(socketName) ? EventSendHighWatermark : StreamSendHighWatermark;
+        socket.Options.Linger = TimeSpan.FromMilliseconds(100);
+    }
+
     private void Awake()
     {
         if (_instance != null && _instance != this)
@@ -122,6 +140,7 @@ public class NetMQController : MonoBehaviour
             
             Debug.Log($"NetMQController: Creating socket '{socketName}' at {address}");
             PushSocket socket = new PushSocket();
+            ConfigureSocket(socket, socketName);
             socket.Connect(address);
             
             sockets[socketName] = socket;
@@ -212,23 +231,17 @@ public class NetMQController : MonoBehaviour
                 return false;
             }
 
-            bool sent = socket.TrySendFrame(TimeSpan.FromMilliseconds(10), message);
-            
+            bool sent = socket.TrySendFrame(TimeSpan.Zero, message);
+
             if (!sent)
             {
-                socketFailCounts[socketName] = socketFailCounts.GetValueOrDefault(socketName, 0) + 1;
-                
-                if (socketFailCounts[socketName] > 5)
-                {
-                    Debug.LogWarning($"Socket {socketName} has failed multiple times. Attempting reconnection...");
-                    ReconnectSocket(socketName);
-                    socketFailCounts[socketName] = 0;
-                }
+                RegisterSendFailure(socketName);
                 return false;
             }
-            
+
             socketFailCounts[socketName] = 0;
-            
+            socketFirstFailTime.Remove(socketName);
+
             if (Time.time - lastLogTime > 1.0f)
             {
                 lastLogTime = Time.time;
@@ -240,17 +253,34 @@ public class NetMQController : MonoBehaviour
         catch (Exception e)
         {
             Debug.LogError($"NetMQController: Error sending message to '{socketName}' - {e.Message}");
-            socketFailCounts[socketName] = socketFailCounts.GetValueOrDefault(socketName, 0) + 1;
-            
-            if (socketFailCounts[socketName] > 3)
-            {
-                ReconnectSocket(socketName);
-                socketFailCounts[socketName] = 0;
-            }
+            RegisterSendFailure(socketName);
             return false;
         }
     }
-    
+
+    private void RegisterSendFailure(string socketName)
+    {
+        socketFailCounts[socketName] = socketFailCounts.GetValueOrDefault(socketName, 0) + 1;
+
+        if (!socketFirstFailTime.ContainsKey(socketName))
+        {
+            socketFirstFailTime[socketName] = Time.time;
+            return;
+        }
+
+        bool failingLongEnough = Time.time - socketFirstFailTime[socketName] >= ReconnectAfterFailingSeconds;
+        bool reconnectedRecently = Time.time - socketLastReconnectTime.GetValueOrDefault(socketName, -999f) < ReconnectAfterFailingSeconds;
+
+        if (failingLongEnough && !reconnectedRecently)
+        {
+            Debug.LogWarning($"Socket {socketName} has been failing for {ReconnectAfterFailingSeconds}s. Attempting reconnection...");
+            ReconnectSocket(socketName);
+            socketLastReconnectTime[socketName] = Time.time;
+            socketFirstFailTime.Remove(socketName);
+            socketFailCounts[socketName] = 0;
+        }
+    }
+
     public void CloseAllSockets()
     {
         foreach (var socketName in new List<string>(sockets.Keys))
@@ -442,8 +472,7 @@ public class NetMQController : MonoBehaviour
             }
             
             var socket = new PushSocket();
-            socket.Options.SendHighWatermark = 1000;
-            socket.Options.Linger = TimeSpan.FromMilliseconds(100);
+            ConfigureSocket(socket, socketName);
             socket.Connect(address);
             
             sockets[socketName] = socket;

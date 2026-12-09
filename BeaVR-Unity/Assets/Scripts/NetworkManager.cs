@@ -9,6 +9,7 @@ public class NetworkConfiguration
     public string rightkeyptPortNum;
     public string leftkeyptPortNum;
     public string camPortNum;
+    public string camRightPortNum;
     public string graphPortNum;
     public string resolutionPortNum;
     public string PausePortNum;
@@ -72,6 +73,14 @@ public class NetworkManager : MonoBehaviour
             return "tcp://:";
         else
             return "tcp://" + netConfig.IPAddress + ":" + netConfig.camPortNum;
+    }
+
+    public string getCamRightAddress()
+    {
+        if (IPNotFound || string.IsNullOrEmpty(netConfig.camRightPortNum))
+            return "tcp://:";
+        else
+            return "tcp://" + netConfig.IPAddress + ":" + netConfig.camRightPortNum;
     }
 
     public string getGraphAddress()

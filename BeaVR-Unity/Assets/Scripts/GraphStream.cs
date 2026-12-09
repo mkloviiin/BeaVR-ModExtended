@@ -1,129 +1,57 @@
 using UnityEngine;
 using UnityEngine.UI;
 
-using NetMQ;
-using NetMQ.Sockets;
-
-using System;
-using System.Collections.Generic;
-using System.Threading;
-
 public class GraphStream : MonoBehaviour
 {
-    private Thread graphStreamer;
-    private static List<byte[]> graphList;
-    private static readonly object graphListLock = new object();
-    private volatile bool stopThread = false;
-
     public RawImage image;
-    private Texture2D texture;
 
-    private bool connectionEstablished = false;
-    private string communicationAddress;
+    private const string NoAddress = "tcp://:";
+
     private NetworkManager netConfig;
-    private SubscriberSocket socket;
-
-    private void StartGraphThread()
-    {
-        communicationAddress = netConfig.getGraphAddress();
-        bool AddressAvailable = !String.Equals(communicationAddress, "tcp://:");
-
-        if (AddressAvailable)
-        {
-            StartConnection();
-            graphList = new List<byte[]>();
-            stopThread = false;
-            graphStreamer = new Thread(getGraphImage);
-            graphStreamer.Start();
-        }
-    }
-
-    public void StartConnection()
-    {
-        socket = new SubscriberSocket();
-        socket.Options.ReceiveHighWatermark = 1000;
-        socket.Connect(communicationAddress);
-        socket.Subscribe("");
-        connectionEstablished = true;
-    }
-
-    private void getGraphImage()
-    {
-        try
-        {
-            while (!stopThread)
-            {
-                if (socket == null) break;
-
-                byte[] imageBytes;
-                bool more;
-                if (!socket.TryReceiveFrameBytes(TimeSpan.FromMilliseconds(200), out imageBytes, out more))
-                    continue;
-                while (more)
-                {
-                    imageBytes = socket.ReceiveFrameBytes(out more);
-                }
-
-                lock (graphListLock)
-                {
-                    if (graphList != null)
-                    {
-                        graphList.Add(imageBytes);
-
-                        if (graphList.Count > 2)
-                        {
-                            graphList.RemoveAt(0);
-                        }
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        catch (Exception e)
-        {
-            Debug.LogError("Graph thread error: " + e.Message);
-        }
-    }
+    private JpegStreamReceiver receiver;
+    private Texture2D texture;
+    private int sequence;
 
     public void Start()
     {
         GameObject netConfGame = GameObject.Find("NetworkConfigsLoader");
-        netConfig = netConfGame.GetComponent<NetworkManager>();
+        if (netConfGame != null)
+            netConfig = netConfGame.GetComponent<NetworkManager>();
 
-        texture = new Texture2D(640, 360, TextureFormat.RGB24, false);
+        if (netConfig == null)
+        {
+            Debug.LogError("GraphStream: NetworkConfigsLoader not found!");
+            enabled = false;
+            return;
+        }
+
+        texture = new Texture2D(2, 2, TextureFormat.RGB24, false) { wrapMode = TextureWrapMode.Clamp };
         image.texture = texture;
     }
 
     public void Update()
     {
-        if (connectionEstablished)
+        if (netConfig.ForceDisconnect)
         {
-            if (String.Equals(communicationAddress, netConfig.getGraphAddress()))
-            {
-                byte[] imageBytes = null;
-                lock (graphListLock)
-                {
-                    if (graphList != null && graphList.Count > 0)
-                        imageBytes = graphList[graphList.Count - 1];
-                }
+            DisconnectNetMQ();
+            return;
+        }
 
-                if (imageBytes != null)
-                    texture.LoadImage(imageBytes);
-                else
-                    Debug.Log("GraphStream: Graph list is empty or null");
-            }
-            else
-            {
-                DisconnectNetMQ();
-            }
-        }
-        else
+        string address = netConfig.getGraphAddress();
+        bool hasAddress = address != NoAddress && !address.EndsWith(":");
+
+        if (receiver != null && (!hasAddress || receiver.Address != address))
+            DisconnectNetMQ();
+
+        if (receiver == null && hasAddress)
         {
-            StartGraphThread();
+            receiver = new JpegStreamReceiver(address, "Graph");
+            sequence = 0;
+            receiver.Start();
         }
+
+        if (receiver != null && receiver.TryGetLatest(ref sequence, out byte[] frame))
+            texture.LoadImage(frame);
     }
 
     void OnDestroy()
@@ -138,43 +66,10 @@ public class GraphStream : MonoBehaviour
 
     public void DisconnectNetMQ()
     {
-        stopThread = true;
-
-        if (socket != null)
+        if (receiver != null)
         {
-            try
-            {
-                socket.Close();
-                socket.Dispose();
-                socket = null;
-            }
-            catch (Exception e)
-            {
-                Debug.LogError("Error closing graph socket: " + e.Message);
-            }
-        }
-
-        if (graphStreamer != null)
-        {
-            try
-            {
-                graphStreamer.Join(500);
-            }
-            catch (Exception e)
-            {
-                Debug.LogError("Error stopping graph thread: " + e.Message);
-            }
-            graphStreamer = null;
-        }
-
-        connectionEstablished = false;
-    }
-
-    public void ConnectNetMQ()
-    {
-        if (!connectionEstablished)
-        {
-            StartGraphThread();
+            receiver.Stop();
+            receiver = null;
         }
     }
 }

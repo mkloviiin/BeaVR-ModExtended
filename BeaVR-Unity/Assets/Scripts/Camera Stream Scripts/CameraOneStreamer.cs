@@ -1,174 +1,218 @@
+using System.Diagnostics;
 using UnityEngine;
 using UnityEngine.UI;
 
-using NetMQ;
-using NetMQ.Sockets;
-
-using System;
-using System.Collections.Generic;
-using System.Threading;
-
 public class CameraOneStreamer : MonoBehaviour
 {
-    private Thread imageStreamer;
-    private static List<byte[]> imageList;
-    private static readonly object imageListLock = new object();
-    private volatile bool stopThread = false;
-
     public RawImage image;
-    private Texture2D texture;
 
-    private bool connectionEstablished = false;
-    private string communicationAddress;
+    [Tooltip("Frame drawn around the image. Resized together with the image. Found by name if empty.")]
+    public RawImage border;
+
+    [Header("Stereo")]
+    [Tooltip("Seconds without right-eye frames before falling back to mono.")]
+    public float stereoTimeout = 1.0f;
+
+    [Tooltip("Horizontal shift of each eye's image (fraction of the image width). Adjusts stereo convergence.")]
+    [Range(-0.1f, 0.1f)]
+    public float stereoConvergence = 0f;
+
+    [Header("Diagnostics")]
+    public bool logStats = true;
+    public float statsInterval = 5f;
+
+    private const string NoAddress = "tcp://:";
+    private const string StereoShaderName = "BeaVR/UI/StereoImage";
+    private const string BorderObjectName = "ControlIndicatorRawImage";
+
     private NetworkManager netConfig;
-    private SubscriberSocket socket;
 
-    private void StartImageThread()
-    {
-        try
-        {
-            communicationAddress = netConfig.getCamAddress();
-            bool AddressAvailable = !String.Equals(communicationAddress, "tcp://:");
+    private JpegStreamReceiver leftReceiver;
+    private JpegStreamReceiver rightReceiver;
+    private Texture2D leftTexture;
+    private Texture2D rightTexture;
+    private int leftSequence;
+    private int rightSequence;
+    private bool rightTextureValid;
 
-            if (AddressAvailable && !netConfig.ForceDisconnect)
-            {
-                StartConnection();
-                imageList = new List<byte[]>();
-                stopThread = false;
-                imageStreamer = new Thread(getRobotImage);
-                imageStreamer.Start();
-            }
-        }
-        catch (Exception e)
-        {
-            Debug.LogError("Error starting camera thread: " + e.Message);
-        }
-    }
+    private Material stereoMaterial;
+    private bool stereoActive;
 
-    public void StartConnection()
-    {
-        try
-        {
-            if (socket != null)
-            {
-                socket.Close();
-                socket.Dispose();
-            }
-            
-            socket = new SubscriberSocket();
-            socket.Options.ReceiveHighWatermark = 1000;
-            socket.Connect(communicationAddress);
-            socket.Subscribe("");
-            connectionEstablished = true;
-            Debug.Log("Camera connection established to: " + communicationAddress);
-        }
-        catch (Exception e)
-        {
-            Debug.LogError("Error establishing camera connection: " + e.Message);
-            connectionEstablished = false;
-        }
-    }
+    private float imageWidth;
+    private Vector2 borderPadding;
+    private Vector2Int currentSize;
 
-    private void getRobotImage()
-    {
-        try
-        {
-            while (!stopThread)
-            {
-                if (socket == null || !enabled) break;
+    private float statsTimer;
+    private int decodedFrames;
+    private double decodeMilliseconds;
 
-                byte[] imageBytes;
-                bool more;
-                if (!socket.TryReceiveFrameBytes(TimeSpan.FromMilliseconds(200), out imageBytes, out more))
-                    continue;
-                while (more)
-                {
-                    imageBytes = socket.ReceiveFrameBytes(out more);
-                }
-
-                lock (imageListLock)
-                {
-                    if (imageList != null)
-                    {
-                        imageList.Add(imageBytes);
-
-                        if (imageList.Count > 5)
-                        {
-                            imageList.RemoveAt(0);
-                        }
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        catch (Exception e)
-        {
-            Debug.LogError("Camera thread error: " + e.Message);
-        }
-    }
+    public bool IsStereo => stereoActive;
 
     public void Start()
     {
         GameObject netConfGame = GameObject.Find("NetworkConfigsLoader");
         if (netConfGame != null)
-        {
             netConfig = netConfGame.GetComponent<NetworkManager>();
-        }
-        else
+
+        if (netConfig == null)
         {
-            Debug.LogError("NetworkConfigsLoader not found!");
+            UnityEngine.Debug.LogError("CameraOneStreamer: NetworkConfigsLoader not found!");
+            enabled = false;
             return;
         }
 
-        texture = new Texture2D(640, 360, TextureFormat.RGB24, false);
-        image.texture = texture;
+        leftTexture = CreateTexture();
+        rightTexture = CreateTexture();
+        image.texture = leftTexture;
+
+        imageWidth = image.rectTransform.sizeDelta.x;
+
+        if (border == null && image.transform.parent != null)
+        {
+            Transform borderTransform = image.transform.parent.Find(BorderObjectName);
+            if (borderTransform != null)
+                border = borderTransform.GetComponent<RawImage>();
+        }
+        if (border != null)
+            borderPadding = border.rectTransform.sizeDelta - image.rectTransform.sizeDelta;
+
+        Shader stereoShader = Shader.Find(StereoShaderName);
+        if (stereoShader != null)
+            stereoMaterial = new Material(stereoShader);
+        else
+            UnityEngine.Debug.LogWarning($"CameraOneStreamer: shader '{StereoShaderName}' not found, stereo disabled");
     }
 
     public void Update()
     {
-        if (connectionEstablished)
+        if (netConfig.ForceDisconnect)
         {
-            if (netConfig.ForceDisconnect)
-            {
-                DisconnectNetMQ();
-                return;
-            }
-            
-            if (String.Equals(communicationAddress, netConfig.getCamAddress()))
-            {
-                byte[] imageBytes = null;
-                lock (imageListLock)
-                {
-                    if (imageList != null && imageList.Count > 0)
-                        imageBytes = imageList[imageList.Count - 1];
-                }
-
-                if (imageBytes != null)
-                {
-                    try
-                    {
-                        texture.LoadImage(imageBytes);
-                    }
-                    catch (Exception e)
-                    {
-                        Debug.LogError("Error updating camera texture: " + e.Message);
-                    }
-                }
-            }
-            else
-            {
-                DisconnectNetMQ();
-            }
+            DisconnectNetMQ();
+            return;
         }
-        else if (!netConfig.ForceDisconnect)
+
+        UpdateReceiver(ref leftReceiver, netConfig.getCamAddress(), "Camera L", ref leftSequence);
+        UpdateReceiver(ref rightReceiver, netConfig.getCamRightAddress(), "Camera R", ref rightSequence);
+
+        if (Decode(leftReceiver, ref leftSequence, leftTexture))
+            FitToAspect(leftTexture.width, leftTexture.height);
+
+        if (Decode(rightReceiver, ref rightSequence, rightTexture))
+            rightTextureValid = true;
+
+        bool stereo = stereoMaterial != null
+                      && rightTextureValid
+                      && rightReceiver != null
+                      && rightReceiver.SecondsSinceLastFrame < stereoTimeout;
+        if (stereo != stereoActive)
+            SetStereo(stereo);
+
+        if (stereoActive)
+            stereoMaterial.SetFloat("_Convergence", stereoConvergence);
+
+        if (logStats)
+            UpdateStats();
+    }
+
+    private static Texture2D CreateTexture()
+    {
+        return new Texture2D(2, 2, TextureFormat.RGB24, false)
         {
-            StartImageThread();
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Bilinear
+        };
+    }
+
+    private static void UpdateReceiver(ref JpegStreamReceiver receiver, string address, string label, ref int sequence)
+    {
+        bool hasAddress = address != NoAddress && !address.EndsWith(":");
+
+        if (receiver != null && (!hasAddress || receiver.Address != address))
+        {
+            receiver.Stop();
+            receiver = null;
+        }
+
+        if (receiver == null && hasAddress)
+        {
+            receiver = new JpegStreamReceiver(address, label);
+            sequence = 0;
+            receiver.Start();
         }
     }
-    
+
+    private bool Decode(JpegStreamReceiver receiver, ref int sequence, Texture2D texture)
+    {
+        if (receiver == null || !receiver.TryGetLatest(ref sequence, out byte[] frame))
+            return false;
+
+        long start = Stopwatch.GetTimestamp();
+        bool ok = texture.LoadImage(frame);
+        decodeMilliseconds += (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+        decodedFrames++;
+
+        if (!ok)
+            UnityEngine.Debug.LogWarning("CameraOneStreamer: received data is not a valid JPEG/PNG image");
+        return ok;
+    }
+
+    private void SetStereo(bool stereo)
+    {
+        stereoActive = stereo;
+        if (stereo)
+        {
+            stereoMaterial.SetTexture("_RightTex", rightTexture);
+            image.material = stereoMaterial;
+        }
+        else
+        {
+            image.material = null;
+        }
+        UnityEngine.Debug.Log($"CameraOneStreamer: display mode {(stereo ? "stereo" : "mono")}");
+    }
+
+    private void FitToAspect(int width, int height)
+    {
+        if (width <= 0 || height <= 0) return;
+        if (currentSize.x == width && currentSize.y == height) return;
+        currentSize = new Vector2Int(width, height);
+
+        Vector2 size = new Vector2(imageWidth, imageWidth * height / width);
+        image.rectTransform.sizeDelta = size;
+        if (border != null)
+            border.rectTransform.sizeDelta = size + borderPadding;
+
+        UnityEngine.Debug.Log($"CameraOneStreamer: image size {width}x{height}");
+    }
+
+    private void UpdateStats()
+    {
+        statsTimer += Time.unscaledDeltaTime;
+        if (statsTimer < statsInterval) return;
+
+        string left = FormatStats(leftReceiver, statsTimer);
+        string right = FormatStats(rightReceiver, statsTimer);
+        if (left != null || right != null)
+        {
+            double avgDecode = decodedFrames > 0 ? decodeMilliseconds / decodedFrames : 0;
+            UnityEngine.Debug.Log(
+                $"CameraOneStreamer: {(stereoActive ? "stereo" : "mono")} {currentSize.x}x{currentSize.y} | " +
+                $"L {left ?? "-"} | R {right ?? "-"} | decode {avgDecode:F1} ms/frame | app {1f / Time.smoothDeltaTime:F0} fps");
+        }
+
+        statsTimer = 0f;
+        decodedFrames = 0;
+        decodeMilliseconds = 0;
+    }
+
+    private static string FormatStats(JpegStreamReceiver receiver, float seconds)
+    {
+        if (receiver == null) return null;
+        receiver.TakeStats(out int received, out int skipped);
+        if (received == 0) return null;
+        return $"{received / seconds:F1} fps (skipped {skipped})";
+    }
+
     void OnDestroy()
     {
         DisconnectNetMQ();
@@ -181,44 +225,18 @@ public class CameraOneStreamer : MonoBehaviour
 
     public void DisconnectNetMQ()
     {
-        stopThread = true;
-
-        if (socket != null)
+        if (leftReceiver != null)
         {
-            try
-            {
-                socket.Close();
-                socket.Dispose();
-                socket = null;
-            }
-            catch (Exception e)
-            {
-                Debug.LogError("Error closing camera socket: " + e.Message);
-            }
+            leftReceiver.Stop();
+            leftReceiver = null;
         }
-
-        if (imageStreamer != null)
+        if (rightReceiver != null)
         {
-            try
-            {
-                imageStreamer.Join(500);
-            }
-            catch (Exception e)
-            {
-                Debug.LogError("Error stopping camera thread: " + e.Message);
-            }
-            imageStreamer = null;
+            rightReceiver.Stop();
+            rightReceiver = null;
         }
-
-        connectionEstablished = false;
-        Debug.Log("Camera connection closed");
-    }
-
-    public void ConnectNetMQ()
-    {
-        if (!connectionEstablished)
-        {
-            StartImageThread();
-        }
+        rightTextureValid = false;
+        if (stereoActive && image != null)
+            SetStereo(false);
     }
 }

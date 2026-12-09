@@ -7,6 +7,7 @@
 !/README.md
 !/LICENSE
 !/BeaVR-Unity/
+!/tools/
 
 # Unity project: keep only Assets, Packages, ProjectSettings and README
 /BeaVR-Unity/*
