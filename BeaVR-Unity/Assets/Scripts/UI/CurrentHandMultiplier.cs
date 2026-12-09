@@ -20,6 +20,6 @@ public class CurrentHandMultiplier : MonoBehaviour
     private void Show(float value)
     {
         if (valueText != null)
-            valueText.text = $"{label} {MotionScale.Format(value)}";
+            valueText.text = string.IsNullOrEmpty(label) ? MotionScale.Format(value) : $"{label} {MotionScale.Format(value)}";
     }
 }

@@ -93,6 +93,28 @@ public static class HandInput
         return true;
     }
 
+    public static bool TryGetAverageCurl(bool left, out float averageDegrees)
+    {
+        averageDegrees = 0f;
+        var s = Subsystem;
+        if (s == null) return false;
+        XRHand hand = left ? s.leftHand : s.rightHand;
+        if (!hand.isTracked) return false;
+
+        float total = 0f;
+        int count = 0;
+        foreach (XRHandJointID[] finger in Fingers)
+        {
+            if (!TryGetFingerCurl(hand, finger, out float curl)) continue;
+            total += curl;
+            count++;
+        }
+
+        if (count == 0) return false;
+        averageDegrees = total / count;
+        return true;
+    }
+
     private static bool TryGetFingerCurl(XRHand hand, XRHandJointID[] joints, out float curl)
     {
         curl = 0f;
@@ -140,6 +162,17 @@ public static class HandInput
         if (aim == null || !aim.added) return false;
         var flags = (MetaAimFlags)aim.aimFlags.ReadValue();
         return (flags & MetaAimFlags.SystemGesture) != 0;
+    }
+
+    public static bool IsMenuGestureHeld()
+    {
+        MetaAimHand aim = MetaAimHand.left;
+        if (aim != null && aim.added)
+        {
+            var flags = (MetaAimFlags)aim.aimFlags.ReadValue();
+            if ((flags & MetaAimFlags.SystemGesture) != 0 && (flags & MetaAimFlags.IndexPinching) != 0) return true;
+        }
+        return IsMenuPressed();
     }
 
     public static bool IsMenuPressed()

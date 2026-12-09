@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using UnityEngine;
 
 public static class RobotProfiles
@@ -8,19 +9,50 @@ public static class RobotProfiles
     public const string DefaultName = "Default";
 
     private const string SelectedKey = "RobotProfile";
+    private const string MigratedKey = "RobotProfilesEditable";
     private const string DefaultResource = "Configurations/Network";
-    private const string ExampleFileName = "example.json";
+    private const string Extension = ".json";
+    private const int MaxNameLength = 24;
+
+    public struct PortField
+    {
+        public string Label;
+        public Func<NetworkConfiguration, string> Get;
+        public Action<NetworkConfiguration, string> Set;
+    }
+
+    public static readonly PortField[] Ports =
+    {
+        Port("Camera left", c => c.camPortNum, (c, v) => c.camPortNum = v),
+        Port("Camera right", c => c.camRightPortNum, (c, v) => c.camRightPortNum = v),
+        Port("Graph", c => c.graphPortNum, (c, v) => c.graphPortNum = v),
+        Port("Head", c => c.HeadPortNum, (c, v) => c.HeadPortNum = v),
+        Port("Pause", c => c.PausePortNum, (c, v) => c.PausePortNum = v),
+        Port("Resolution", c => c.resolutionPortNum, (c, v) => c.resolutionPortNum = v),
+        Port("Right pose", c => c.RightHandPortNum, (c, v) => c.RightHandPortNum = v),
+        Port("Left pose", c => c.LeftHandPortNum, (c, v) => c.LeftHandPortNum = v),
+        Port("Buttons", c => c.ButtonsPortNum, (c, v) => c.ButtonsPortNum = v),
+        Port("Right keypoints", c => c.rightkeyptPortNum, (c, v) => c.rightkeyptPortNum = v),
+        Port("Left keypoints", c => c.leftkeyptPortNum, (c, v) => c.leftkeyptPortNum = v),
+    };
 
     public static event Action Changed;
 
     private static List<string> names;
     private static string activeName;
-    private static string activeJson;
-    private static string defaultJson;
+    private static NetworkConfiguration active;
+    private static string builtInJson;
 
     public static string Folder => Path.Combine(Application.persistentDataPath, "profiles");
 
-    public static string LastError { get; private set; }
+    private static string LastMessage;
+
+    public static string TakeMessage()
+    {
+        string message = LastMessage;
+        LastMessage = null;
+        return message;
+    }
 
     public static IReadOnlyList<string> Names
     {
@@ -32,13 +64,33 @@ public static class RobotProfiles
         get { EnsureLoaded(); return activeName; }
     }
 
+    public static int ActiveIndex
+    {
+        get { EnsureLoaded(); return Mathf.Max(0, names.IndexOf(activeName)); }
+    }
+
+    public static NetworkConfiguration Active
+    {
+        get { EnsureLoaded(); return active; }
+    }
+
     public static NetworkConfiguration GetActiveConfiguration()
     {
+        return JsonUtility.FromJson<NetworkConfiguration>(JsonUtility.ToJson(Active));
+    }
+
+    public static NetworkConfiguration CreateBuiltInDefault()
+    {
+        if (builtInJson == null)
+            builtInJson = Resources.Load<TextAsset>(DefaultResource).text;
+        return JsonUtility.FromJson<NetworkConfiguration>(builtInJson);
+    }
+
+    public static void Save()
+    {
         EnsureLoaded();
-        var config = JsonUtility.FromJson<NetworkConfiguration>(defaultJson);
-        if (activeJson != null)
-            JsonUtility.FromJsonOverwrite(activeJson, config);
-        return config;
+        Write(activeName, active);
+        Changed?.Invoke();
     }
 
     public static void Reload()
@@ -58,91 +110,195 @@ public static class RobotProfiles
     public static void SelectNext(int direction)
     {
         EnsureLoaded();
-        int index = names.IndexOf(activeName);
         int count = names.Count;
-        Select(names[((index + direction) % count + count) % count]);
+        Select(names[((ActiveIndex + direction) % count + count) % count]);
     }
 
-    public static IEnumerable<KeyValuePair<string, string>> DescribePorts(NetworkConfiguration c)
+    public static void CreateNew()
     {
-        yield return Port("Right controller pose", c.RightHandPortNum);
-        yield return Port("Left controller pose", c.LeftHandPortNum);
-        yield return Port("Buttons", c.ButtonsPortNum);
-        yield return Port("Head", c.HeadPortNum);
-        yield return Port("Pause", c.PausePortNum);
-        yield return Port("Camera left / mono", c.camPortNum);
-        yield return Port("Camera right", c.camRightPortNum);
-        yield return Port("Graph", c.graphPortNum);
-        yield return Port("Right hand keypoints", c.rightkeyptPortNum);
-        yield return Port("Left hand keypoints", c.leftkeyptPortNum);
-        yield return Port("Resolution", c.resolutionPortNum);
+        EnsureLoaded();
+        string name = UniqueName("Robot");
+        if (Write(name, CreateBuiltInDefault()))
+        {
+            LastMessage = $"Created '{name}'";
+            Select(name);
+        }
+        else Changed?.Invoke();
     }
 
-    private static KeyValuePair<string, string> Port(string label, string port)
+    public static void Duplicate()
     {
-        return new KeyValuePair<string, string>(label, string.IsNullOrEmpty(port) ? "-" : port);
+        EnsureLoaded();
+        string name = UniqueName(Truncate(activeName, MaxNameLength - 5) + " copy");
+        if (Write(name, active))
+        {
+            LastMessage = $"Created '{name}'";
+            Select(name);
+        }
+        else Changed?.Invoke();
+    }
+
+    public static bool Rename(string newName)
+    {
+        EnsureLoaded();
+        newName = Sanitize(newName);
+        if (newName.Length == 0 || newName == activeName) return false;
+        if (names.Exists(n => string.Equals(n, newName, StringComparison.OrdinalIgnoreCase)))
+        {
+            LastMessage = $"A profile named '{newName}' already exists";
+            Changed?.Invoke();
+            return false;
+        }
+
+        try
+        {
+            File.Move(PathFor(activeName), PathFor(newName));
+        }
+        catch (Exception e)
+        {
+            LastMessage = $"Cannot rename: {e.Message}";
+            Changed?.Invoke();
+            return false;
+        }
+
+        Select(newName);
+        return true;
+    }
+
+    public static bool Delete()
+    {
+        EnsureLoaded();
+        if (names.Count <= 1)
+        {
+            LastMessage = "The last profile cannot be deleted";
+            Changed?.Invoke();
+            return false;
+        }
+
+        string deleted = activeName;
+        int index = ActiveIndex;
+        try
+        {
+            File.Delete(PathFor(deleted));
+        }
+        catch (Exception e)
+        {
+            LastMessage = $"Cannot delete: {e.Message}";
+            Changed?.Invoke();
+            return false;
+        }
+
+        names.RemoveAt(index);
+        LastMessage = $"Deleted '{deleted}'";
+        Select(names[Mathf.Min(index, names.Count - 1)]);
+        return true;
+    }
+
+    public static void ResetPorts()
+    {
+        EnsureLoaded();
+        NetworkConfiguration defaults = CreateBuiltInDefault();
+        foreach (PortField port in Ports)
+            port.Set(active, port.Get(defaults));
+        LastMessage = "Ports reset to defaults";
+        Save();
     }
 
     private static void EnsureLoaded()
     {
         if (names != null) return;
 
-        LastError = null;
-        defaultJson = Resources.Load<TextAsset>(DefaultResource).text;
-        names = new List<string> { DefaultName };
-
-        var files = new Dictionary<string, string>();
+        names = new List<string>();
         try
         {
             Directory.CreateDirectory(Folder);
-            if (Directory.GetFiles(Folder, "*.json").Length == 0)
-                File.WriteAllText(Path.Combine(Folder, ExampleFileName), defaultJson);
-
-            foreach (string path in Directory.GetFiles(Folder, "*.json"))
+            bool firstRun = PlayerPrefs.GetInt(MigratedKey, 0) == 0;
+            if ((firstRun || Directory.GetFiles(Folder, "*" + Extension).Length == 0) && !File.Exists(PathFor(DefaultName)))
+                Write(DefaultName, CreateBuiltInDefault());
+            if (firstRun)
             {
-                string name = Path.GetFileNameWithoutExtension(path);
-                if (name == DefaultName || files.ContainsKey(name)) continue;
-                files[name] = path;
+                PlayerPrefs.SetInt(MigratedKey, 1);
+                PlayerPrefs.Save();
             }
+
+            foreach (string path in Directory.GetFiles(Folder, "*" + Extension))
+                names.Add(Path.GetFileNameWithoutExtension(path));
         }
         catch (Exception e)
         {
-            LastError = $"Cannot read profiles folder: {e.Message}";
-            Debug.LogError("RobotProfiles: " + LastError);
+            LastMessage = $"Cannot read profiles: {e.Message}";
+            Debug.LogError("RobotProfiles: " + LastMessage);
         }
 
-        var sorted = new List<string>(files.Keys);
-        sorted.Sort(StringComparer.OrdinalIgnoreCase);
-        names.AddRange(sorted);
+        names.Sort(StringComparer.OrdinalIgnoreCase);
+        if (names.Count == 0) names.Add(DefaultName);
 
         activeName = PlayerPrefs.GetString(SelectedKey, DefaultName);
-        activeJson = null;
+        if (!names.Contains(activeName)) activeName = names.Contains(DefaultName) ? DefaultName : names[0];
 
-        if (activeName != DefaultName)
+        active = CreateBuiltInDefault();
+        try
         {
-            if (!files.TryGetValue(activeName, out string path))
-            {
-                LastError = $"Profile '{activeName}' not found, using {DefaultName}";
-                activeName = DefaultName;
-            }
-            else
-            {
-                try
-                {
-                    activeJson = File.ReadAllText(path);
-                    JsonUtility.FromJson<NetworkConfiguration>(activeJson);
-                }
-                catch (Exception e)
-                {
-                    LastError = $"Profile '{activeName}' is not valid JSON ({e.Message}), using {DefaultName}";
-                    activeName = DefaultName;
-                    activeJson = null;
-                }
-            }
+            string path = PathFor(activeName);
+            if (File.Exists(path))
+                JsonUtility.FromJsonOverwrite(File.ReadAllText(path), active);
+        }
+        catch (Exception e)
+        {
+            LastMessage = $"Profile '{activeName}' is invalid ({e.Message}); using defaults";
+            Debug.LogWarning("RobotProfiles: " + LastMessage);
+            active = CreateBuiltInDefault();
         }
 
-        if (LastError != null)
-            Debug.LogWarning("RobotProfiles: " + LastError);
         Debug.Log($"RobotProfiles: active profile '{activeName}' ({names.Count} available) in {Folder}");
+    }
+
+    private static bool Write(string name, NetworkConfiguration config)
+    {
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            File.WriteAllText(PathFor(name), JsonUtility.ToJson(config, true));
+            return true;
+        }
+        catch (Exception e)
+        {
+            LastMessage = $"Cannot save '{name}': {e.Message}";
+            Debug.LogError("RobotProfiles: " + LastMessage);
+            return false;
+        }
+    }
+
+    private static string PathFor(string name)
+    {
+        return Path.Combine(Folder, name + Extension);
+    }
+
+    private static string UniqueName(string baseName)
+    {
+        string name = baseName;
+        for (int i = 2; names.Exists(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase)); i++)
+            name = $"{baseName} {i}";
+        return name;
+    }
+
+    private static string Sanitize(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return string.Empty;
+        var invalid = new HashSet<char>(Path.GetInvalidFileNameChars());
+        var sb = new StringBuilder();
+        foreach (char c in name.Trim())
+            if (!invalid.Contains(c)) sb.Append(c);
+        return Truncate(sb.ToString().Trim(), MaxNameLength);
+    }
+
+    private static string Truncate(string value, int max)
+    {
+        return value.Length <= max ? value : value.Substring(0, max);
+    }
+
+    private static PortField Port(string label, Func<NetworkConfiguration, string> get, Action<NetworkConfiguration, string> set)
+    {
+        return new PortField { Label = label, Get = get, Set = set };
     }
 }

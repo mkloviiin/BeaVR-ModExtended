@@ -8,8 +8,6 @@ public class TeleopSessionManager : MonoBehaviour
     public GameObject mainMenuCanvas;
     public GameObject streamDisplayCanvas;
     public RawImage streamBorder;
-    [Tooltip("Shown while paused in hand tracking mode (Resume / Return to menu).")]
-    public GameObject pauseCanvas;
 
     [Header("Scripts")]
     public NetworkManager netManager;
@@ -19,8 +17,11 @@ public class TeleopSessionManager : MonoBehaviour
     public GestureDetectorXR gestureDetector;
     public SimpleLaser pointerLaser;
 
-    [Header("Controller input (X button)")]
+    [Header("Pause and exit (X button or menu gesture)")]
     public float holdTimeForExit = 1.5f;
+
+    [Tooltip("Seconds the other input type must be detected before the session pauses.")]
+    public float inputSwitchSeconds = 0.3f;
 
     [Header("Network")]
     [Tooltip("Seconds after startup before the sockets are created, so the server receives the paused state from the menu.")]
@@ -28,9 +29,10 @@ public class TeleopSessionManager : MonoBehaviour
 
     private bool isInTeleop = false;
     private bool isPaused = false;
-    private float xButtonTimer = 0.0f;
-    private bool xButtonActionHandled = false;
-    private bool menuGestureWasPressed = false;
+    private float holdTimer = 0.0f;
+    private bool holdActionHandled = false;
+    private bool waitForRelease = false;
+    private float switchedTime = 0f;
 
     private ActiveInput activeInput = ActiveInput.Controllers;
     private NetworkConfiguration profile;
@@ -74,54 +76,71 @@ public class TeleopSessionManager : MonoBehaviour
     {
         if (!isInTeleop) return;
 
-        if (activeInput == ActiveInput.Hands)
-            HandleHandInput();
-        else
-            HandleXButtonInput();
-    }
+        bool hands = activeInput == ActiveInput.Hands;
+        HandlePauseButton(hands ? HandInput.IsMenuGestureHeld() : IsXPressed(), !hands);
 
-    void HandleXButtonInput()
-    {
-        bool isPressingX = OVRInput.Get(OVRInput.RawButton.X) || OVRInput.Get(OVRInput.Button.Three, OVRInput.Controller.LTouch);
+        if (isPaused) return;
 
-        if (isPressingX)
-        {
-            xButtonTimer += Time.deltaTime;
-
-            if (xButtonTimer >= holdTimeForExit && !xButtonActionHandled)
-            {
-                ExitTeleopSession();
-                xButtonActionHandled = true;
-
-                OVRInput.SetControllerVibration(1, 1, OVRInput.Controller.LTouch);
-                StartCoroutine(StopVibration(0.5f));
-            }
-        }
-        else
-        {
-            if (xButtonTimer > 0)
-            {
-                if (xButtonTimer < holdTimeForExit && !xButtonActionHandled)
-                    TogglePause();
-
-                xButtonTimer = 0f;
-                xButtonActionHandled = false;
-            }
-        }
-    }
-
-    void HandleHandInput()
-    {
-        bool menuPressed = HandInput.IsMenuPressed();
-        if (menuPressed && !menuGestureWasPressed)
-            TogglePause();
-        menuGestureWasPressed = menuPressed;
-
-        if (!isPaused && IsTrackingLost())
+        if (hands && IsTrackingLost())
         {
             Debug.LogWarning("TeleopSessionManager: hand tracking lost, pausing");
             SetPaused(true);
         }
+        else if (InputSwitched())
+        {
+            Debug.LogWarning($"TeleopSessionManager: input changed from {activeInput}, pausing");
+            SetPaused(true);
+        }
+    }
+
+    static bool IsXPressed()
+    {
+        return OVRInput.Get(OVRInput.RawButton.X) || OVRInput.Get(OVRInput.Button.Three, OVRInput.Controller.LTouch);
+    }
+
+    void HandlePauseButton(bool pressed, bool vibrate)
+    {
+        if (waitForRelease)
+        {
+            if (!pressed) waitForRelease = false;
+            return;
+        }
+
+        if (pressed)
+        {
+            holdTimer += Time.deltaTime;
+
+            if (holdTimer >= holdTimeForExit && !holdActionHandled)
+            {
+                holdActionHandled = true;
+                ExitTeleopSession();
+
+                if (vibrate)
+                {
+                    OVRInput.SetControllerVibration(1, 1, OVRInput.Controller.LTouch);
+                    StartCoroutine(StopVibration(0.5f));
+                }
+            }
+        }
+        else if (holdTimer > 0)
+        {
+            if (holdTimer < holdTimeForExit && !holdActionHandled)
+                TogglePause();
+
+            holdTimer = 0f;
+            holdActionHandled = false;
+        }
+    }
+
+    bool InputSwitched()
+    {
+        OVRInput.Controller active = OVRInput.GetActiveController();
+        bool hands = (active & OVRInput.Controller.Hands) != 0;
+        bool touch = (active & OVRInput.Controller.Touch) != 0;
+        bool switched = activeInput == ActiveInput.Hands ? touch : hands && !touch;
+
+        switchedTime = switched ? switchedTime + Time.unscaledDeltaTime : 0f;
+        return switchedTime >= inputSwitchSeconds;
     }
 
     bool IsTrackingLost()
@@ -149,7 +168,10 @@ public class TeleopSessionManager : MonoBehaviour
 
         isInTeleop = true;
         isPaused = false;
-        menuGestureWasPressed = HandInput.IsMenuPressed();
+        holdTimer = 0f;
+        holdActionHandled = false;
+        switchedTime = 0f;
+        waitForRelease = activeInput == ActiveInput.Hands ? HandInput.IsMenuGestureHeld() : IsXPressed();
 
         if (mainMenuCanvas) mainMenuCanvas.SetActive(false);
         if (streamDisplayCanvas) streamDisplayCanvas.SetActive(true);
@@ -173,13 +195,7 @@ public class TeleopSessionManager : MonoBehaviour
 
         if (netManager) netManager.DisconnectAllNetworkComponents();
 
-        if (pauseCanvas) pauseCanvas.SetActive(false);
         ShowMainMenu();
-    }
-
-    public void ResumeSession()
-    {
-        if (isInTeleop) SetPaused(false);
     }
 
     private void TogglePause()
@@ -190,6 +206,7 @@ public class TeleopSessionManager : MonoBehaviour
     private void SetPaused(bool paused)
     {
         isPaused = paused;
+        switchedTime = 0f;
         UpdateTeleopState();
     }
 
@@ -201,9 +218,6 @@ public class TeleopSessionManager : MonoBehaviour
 
         if (streamBorder != null)
             streamBorder.color = isPaused ? Color.red : Color.green;
-
-        if (pauseCanvas)
-            pauseCanvas.SetActive(isInTeleop && isPaused && activeInput == ActiveInput.Hands);
     }
 
     private void ConnectSockets()

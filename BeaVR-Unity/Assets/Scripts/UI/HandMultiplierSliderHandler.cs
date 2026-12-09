@@ -11,8 +11,18 @@ public class HandMultiplierSliderHandler : MonoBehaviour
         slider.minValue = MotionScale.Min;
         slider.maxValue = MotionScale.Max;
         slider.wholeNumbers = false;
-        slider.SetValueWithoutNotify(MotionScale.Value);
         slider.onValueChanged.AddListener(SaveFromSlider);
+    }
+
+    private void OnEnable()
+    {
+        MotionScale.Changed += Show;
+        Show(MotionScale.Value);
+    }
+
+    private void OnDisable()
+    {
+        MotionScale.Changed -= Show;
     }
 
     private void OnDestroy()
@@ -24,5 +34,10 @@ public class HandMultiplierSliderHandler : MonoBehaviour
     {
         MotionScale.Value = rawValue;
         slider.SetValueWithoutNotify(MotionScale.Value);
+    }
+
+    private void Show(float value)
+    {
+        if (slider != null) slider.SetValueWithoutNotify(value);
     }
 }

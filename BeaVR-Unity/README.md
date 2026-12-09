@@ -33,13 +33,15 @@ Assets/
 │   │   ├── InputMode.cs                 # Auto / Controllers / Hands preference and resolution
 │   │   └── HandInput.cs                 # XR Hands: hand closure, keypoints, menu gesture
 │   ├── Settings/
-│   │   ├── RobotProfiles.cs             # Loads Default + JSON profiles, active profile
-│   │   ├── MotionScale.cs               # Shared motion scale value (PlayerPrefs)
-│   │   ├── SettingsPanel.cs             # Settings canvas: profile selector and port list
+│   │   ├── RobotProfiles.cs             # Profile store: load, save, create, duplicate, rename, delete
+│   │   ├── MotionScale.cs               # Motion scale of the active profile
+│   │   ├── SettingsPanel.cs             # Tabbed settings (Robot, Input, Video, Network), hand calibration
+│   │   ├── VideoPreview.cs              # Stereo reference image showing the video settings
 │   │   └── ProfileSummaryLabel.cs       # "Robot profile: X" label in the main menu
 │   ├── Editor/
-│   │   └── MenuBuilder.cs               # Menu BeaVR > Build Menus (Settings + Pause)
-│   └── UI/                              # IP input, canvas switching, toasts, slider
+│   │   ├── MenuBuilder.cs               # Menu BeaVR > Build Menus
+│   │   └── ThemeBuilder.cs              # Menu BeaVR > Apply Theme (colors, font, main menu layout)
+│   └── UI/                              # IP input, canvas switching, toasts, slider, segmented control, right-hand UI input module
 ├── Resources/
 │   ├── Configurations/Network.json      # Ports (IP is set in the app)
 │   └── Shaders/StereoImage.shader       # Shows a different texture to each eye
@@ -62,8 +64,7 @@ Assets/
 | `GestureDetector` | `GestureDetectorXR` | Original gesture input; `TeleopSessionManager` disables it at startup |
 | `MainMenu` | `StartTeleop`, `CanvasSwitch`, ... | Start button, IP button, hand multiplier slider |
 | `IPChangeCanvas` | `IPFieldManager`, `SaveAndReturnIP`, `ToastManager` | IP entry with validation |
-| `PauseCanvas` | `FaceUserOnEnable` | Resume / Return to menu while paused in hand mode (built with the editor menu) |
-| `SettingsCanvas` | `SettingsPanel` | Robot profile selector and port list (built with the editor menu) |
+| `SettingsCanvas` | `SettingsPanel` | Tabbed settings editor for the active profile (built with the editor menu) |
 | `[BuildingBlock] Passthrough` | - | Passthrough background |
 
 `NetMQController` is not in the scene: it is a singleton created on first access (`NetMQController.Instance`) and marked `DontDestroyOnLoad`.
@@ -98,9 +99,13 @@ X hold 1.5 s  ──► TeleopSessionManager.ExitTeleopSession()
 
 ## Configuration
 
-**Ports:** `Assets/Resources/Configurations/Network.json` is the `Default` profile. Other profiles are JSON files in `Application.persistentDataPath/profiles/` that override only the keys they contain. `NetworkManager` and `NetMQController` read ports through `RobotProfiles.GetActiveConfiguration()`; `NetMQController` reloads them every time it creates the sockets.
+**Profiles:** every profile is a JSON file in `Application.persistentDataPath/profiles/` (a serialized `NetworkConfiguration`, defined in `NetworkManager.cs`). The first run creates `Default.json` from `Assets/Resources/Configurations/Network.json`; keys missing from a file take the values of `Network.json`, so new fields can be added without breaking old profiles. `RobotProfiles.Active` is the live, editable configuration; call `RobotProfiles.Save()` after changing it, which writes the file and raises `RobotProfiles.Changed`. `GetActiveConfiguration()` returns a copy. `NetworkManager` reloads on `Changed`; `NetMQController` reads the ports every time it creates the sockets (session start). `CameraOneStreamer` reads the video fields every frame and `ControllerSender.Configure()` reads the hand fields at session start.
 
-**Settings and pause panels:** if `SettingsCanvas` or `PauseCanvas` is missing from the scene, run **BeaVR > Build Menus (Settings + Pause)** with `MainScene` open and save the scene. It clones `IPChangeCanvas` (so it keeps the ray interaction setup), adds the profile selector and port list, adds a **Settings** button to the main menu, and replaces the static port texts of the main menu with the active profile name. It also creates `PauseCanvas` and assigns it to `TeleopSessionManager.pauseCanvas`. Running it again rebuilds both panels.
+To add a setting: add a field with a default value to `NetworkConfiguration`, read it where needed, and add a control to `SettingsPanel` plus its layout in `MenuBuilder.BuildSettings()`. A new port only needs an entry in `RobotProfiles.Ports` to appear in the Network tab.
+
+**Settings panel:** if `SettingsCanvas` is missing from the scene, run **BeaVR > Build Menus** with `MainScene` open and save the scene. It clones `IPChangeCanvas` (so it keeps the ray interaction setup), builds the four tabs (`SegmentedControl` for option groups, cloned slider and input field templates), adds a **Settings** button to the main menu, and replaces the static port texts of the main menu with the active profile name. It removes the old `PauseCanvas` if present, replaces the `OVRInputModule` of the `EventSystem` with `RightHandInputModule` (same settings; UI clicks only from the right A button, right trigger or right hand pinch, because `OVRInput.Button.One` on the active controller also maps to X or the left pinch when only the left side is active), then applies the theme. It also raises the maximum length of the hand ray (the `Template_HandRayInteractor` instance, `_maxRayLength`) from 20 m to 40 m, because the menus are 18 m away and the corners of the settings panel were out of reach. Other ray interactors keep their prefab value, so they stay out of reach of the menus. The icons of the Robot tab are generated into `Assets/Icons/Settings/` by `IconFactory` the first time. Running it again rebuilds the panel.
+
+**Theme:** **BeaVR > Apply Theme** restyles `MainMenu`, `IPChangeCanvas`, `SettingsCanvas` and `MenuButtonCanvas`: rounded panels and buttons (built-in `UISprite`), Roboto Bold for all text, hover/pressed colors, slider colors, and the main menu layout (logo, title, primary Start button, status lines). Colors are constants at the top of `ThemeBuilder.cs` (accent `#3A86FF`). Buttons named `StartButton`, `Resume` or `SaveAndReturn` use the accent color. It is safe to run again after editing the colors.
 
 **Motion scale:** `ControllerSender` sends `anchorOut + (current - anchorIn) * MotionScale.Value`. Both anchors reset to the current position when the sender is unpaused (session start or resume), so 1.0x is identical to the raw pose. If the scale changes mid-session, it re-anchors at the last sent position to avoid a jump.
 
@@ -128,8 +133,8 @@ X hold 1.5 s  ──► TeleopSessionManager.ExitTeleopSession()
 | Pose source | `controllerAnchor` | `handAnchor` (defaults to the parent `*HandAnchor`) with `handRotationOffset` |
 | Grasp | `INDEX_<side>` from the index trigger | `INDEX_<side>` from finger flexion |
 | Other inputs | Grip, A/B/Y, thumbstick click | - |
-| Pause / exit | X short / X hold | Menu gesture / pause panel |
-| Safety | - | Auto-pause if a used hand loses tracking (`trackingLossSeconds`) |
+| Pause / exit | X short / X hold | Menu gesture short / hold |
+| Safety | Auto-pause if the controllers are put down | Auto-pause if a used hand loses tracking (`trackingLossSeconds`) or the controllers are picked up |
 
 **Hand closure:** for index, middle, ring and little fingers, `HandInput` adds the angles between consecutive bones (metacarpal -> tip) and maps the sum from `openCurlDegrees` (30) to `closedCurlDegrees` (200) to 0-1, then averages the four fingers. Tune both values on the `ControllerSender` components if your open hand does not reach 0 or your fist does not reach 1.
 
@@ -158,7 +163,7 @@ RawImage on StreamDisplayCanvas
       └── stereo: BeaVR/UI/StereoImage, left texture -> left eye, right texture -> right eye
 ```
 
-Stereo is enabled automatically while right-eye frames keep arriving (`stereoTimeout`, default 1 s). Every 5 s `CameraOneStreamer` logs received fps, skipped frames and average decode time (`logStats`).
+The profile's `videoMode` decides the display: `auto` enables stereo while right-eye frames keep arriving (`stereoTimeout`, default 1 s), `mono` does not open the right-eye socket, and `stereo` never falls back. `stereoConvergence` (-1..1) is scaled by `maxConvergence` and passed to the shader, and `panelScale` scales `StreamDisplayCanvas`. Every 5 s `CameraOneStreamer` logs received fps, skipped frames and average decode time (`logStats`); with `showStats` the same line is shown over the image, updated every second.
 
 **Outgoing queues:** pose, head and pause channels keep at most 2 pending messages (`SendHighWatermark = 2`) so the robot always gets the newest pose instead of a backlog. `Buttons` and `Resolution` keep up to 100 so no press/release event is lost. Sending never blocks the main thread.
 
@@ -166,7 +171,7 @@ Stereo is enabled automatically while right-eye frames keep arriving (`stereoTim
 
 ## Adding a new message
 
-1. Add the port to `Network.json` and to the `NetworkSettings` class in `NetMQController.cs`.
+1. Add the port to `Network.json`, to `NetworkConfiguration` and to `RobotProfiles.Ports` (so it is editable in Settings).
 2. Create the socket in `NetMQController.CreateStandardSockets()` (and in `ReconnectSocket()`).
 3. Send from any script with `NetMQController.Instance.SendMessage("<SocketName>", data)`.
 4. Bind a PULL socket on the same port on the server.

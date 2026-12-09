@@ -16,12 +16,6 @@ public class ControllerSender : MonoBehaviour
     [Tooltip("Rotation applied to the hand pose so it matches the controller orientation the server expects.")]
     public Vector3 handRotationOffset = Vector3.zero;
 
-    [Tooltip("Total finger flexion (degrees) considered fully open.")]
-    public float openCurlDegrees = 30f;
-
-    [Tooltip("Total finger flexion (degrees) considered fully closed.")]
-    public float closedCurlDegrees = 200f;
-
     [Tooltip("Seconds without tracking before the hand is reported as lost.")]
     public float trackingLossSeconds = 0.25f;
 
@@ -38,6 +32,9 @@ public class ControllerSender : MonoBehaviour
 
     private ActiveInput input = ActiveInput.Controllers;
     private bool sendKeypoints;
+    private float openCurlDegrees = 30f;
+    private float closedCurlDegrees = 200f;
+    private Quaternion handOffset = Quaternion.identity;
     private float untrackedTime;
 
     private bool _isPaused = true;
@@ -86,7 +83,14 @@ public class ControllerSender : MonoBehaviour
     public void Configure(ActiveInput activeInput, NetworkConfiguration profile)
     {
         input = activeInput;
-        sendKeypoints = profile != null && profile.sendKeypoints;
+        sendKeypoints = profile != null && profile.SendsKeypoints;
+        if (profile != null && profile.handClosedCurl > profile.handOpenCurl)
+        {
+            openCurlDegrees = profile.handOpenCurl;
+            closedCurlDegrees = profile.handClosedCurl;
+        }
+        float wrist = profile != null ? profile.wristRotation : 0f;
+        handOffset = Quaternion.Euler(handRotationOffset) * Quaternion.Euler(0f, 0f, wrist);
         lastIndexTriggerVal = -1.0f;
         lastHandTriggerVal = -1.0f;
         untrackedTime = 0f;
@@ -141,7 +145,7 @@ public class ControllerSender : MonoBehaviour
         if (isLeftHand && HandInput.IsSystemGestureActive(true)) return;
 
         if (handAnchor != null)
-            SendPose(handAnchor, Quaternion.Euler(handRotationOffset));
+            SendPose(handAnchor, handOffset);
 
         if (HandInput.TryGetClosure(isLeftHand, openCurlDegrees, closedCurlDegrees, out float closure))
             SendAnalog("INDEX", closure, ref lastIndexTriggerVal);

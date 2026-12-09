@@ -22,10 +22,23 @@ public class NetworkConfiguration
     public string ButtonsPortNum;
 
     public string arms = "both";
+    public string effector = "gripper";
     public bool sendKeypoints = false;
+
+    public float motionScale = 1f;
+
+    public float handOpenCurl = 30f;
+    public float handClosedCurl = 200f;
+    public float wristRotation = 0f;
+
+    public string videoMode = "auto";
+    public float stereoConvergence = 0f;
+    public float panelScale = 1f;
+    public bool showStats = false;
 
     public bool UsesLeftArm => arms != "right";
     public bool UsesRightArm => arms != "left";
+    public bool SendsKeypoints => effector == "hand" || sendKeypoints;
 
     public bool isIPAllocated()
     {

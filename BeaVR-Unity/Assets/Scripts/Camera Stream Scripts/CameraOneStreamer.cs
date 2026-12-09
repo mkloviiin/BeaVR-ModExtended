@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -10,16 +11,18 @@ public class CameraOneStreamer : MonoBehaviour
     public RawImage border;
 
     [Header("Stereo")]
-    [Tooltip("Seconds without right-eye frames before falling back to mono.")]
+    [Tooltip("Seconds without right-eye frames before falling back to mono in auto mode.")]
     public float stereoTimeout = 1.0f;
 
-    [Tooltip("Horizontal shift of each eye's image (fraction of the image width). Adjusts stereo convergence.")]
-    [Range(-0.1f, 0.1f)]
-    public float stereoConvergence = 0f;
+    [Tooltip("Convergence range mapped from the profile value (-1..1), as a fraction of the image width.")]
+    public float maxConvergence = 0.05f;
 
     [Header("Diagnostics")]
     public bool logStats = true;
     public float statsInterval = 5f;
+
+    [Tooltip("Overlay that shows stream statistics when enabled in the profile. Created at runtime if empty.")]
+    public TMP_Text statsText;
 
     private const string NoAddress = "tcp://:";
     private const string StereoShaderName = "BeaVR/UI/StereoImage";
@@ -42,11 +45,20 @@ public class CameraOneStreamer : MonoBehaviour
     private Vector2 borderPadding;
     private Vector2Int currentSize;
 
+    private Transform panel;
+    private Vector3 panelBaseScale;
+
     private float statsTimer;
+    private float logTimer;
     private int decodedFrames;
     private double decodeMilliseconds;
 
     public bool IsStereo => stereoActive;
+    public Texture LeftTexture => leftTexture;
+    public Texture RightTexture => rightTexture;
+    public bool HasLeftFrame => currentSize.x > 0;
+    public bool HasRightFrame => rightTextureValid;
+    public string LastStats { get; private set; }
 
     public void Start()
     {
@@ -76,6 +88,14 @@ public class CameraOneStreamer : MonoBehaviour
         if (border != null)
             borderPadding = border.rectTransform.sizeDelta - image.rectTransform.sizeDelta;
 
+        Canvas canvas = image.canvas;
+        panel = canvas != null ? canvas.rootCanvas.transform : image.transform;
+        panelBaseScale = panel.localScale;
+
+        if (statsText == null)
+            statsText = CreateStatsText();
+        statsText.gameObject.SetActive(false);
+
         Shader stereoShader = Shader.Find(StereoShaderName);
         if (stereoShader != null)
             stereoMaterial = new Material(stereoShader);
@@ -91,8 +111,13 @@ public class CameraOneStreamer : MonoBehaviour
             return;
         }
 
+        NetworkConfiguration profile = RobotProfiles.Active;
+        string mode = profile.videoMode;
+
         UpdateReceiver(ref leftReceiver, netConfig.getCamAddress(), "Camera L", ref leftSequence);
-        UpdateReceiver(ref rightReceiver, netConfig.getCamRightAddress(), "Camera R", ref rightSequence);
+        UpdateReceiver(ref rightReceiver, mode == "mono" ? NoAddress : netConfig.getCamRightAddress(), "Camera R", ref rightSequence);
+        if (rightReceiver == null)
+            rightTextureValid = false;
 
         if (Decode(leftReceiver, ref leftSequence, leftTexture))
             FitToAspect(leftTexture.width, leftTexture.height);
@@ -100,18 +125,49 @@ public class CameraOneStreamer : MonoBehaviour
         if (Decode(rightReceiver, ref rightSequence, rightTexture))
             rightTextureValid = true;
 
-        bool stereo = stereoMaterial != null
-                      && rightTextureValid
-                      && rightReceiver != null
-                      && rightReceiver.SecondsSinceLastFrame < stereoTimeout;
+        bool stereo = stereoMaterial != null && rightTextureValid && rightReceiver != null;
+        if (stereo && mode != "stereo")
+            stereo = rightReceiver.SecondsSinceLastFrame < stereoTimeout;
         if (stereo != stereoActive)
             SetStereo(stereo);
 
         if (stereoActive)
-            stereoMaterial.SetFloat("_Convergence", stereoConvergence);
+            stereoMaterial.SetFloat("_Convergence", Mathf.Clamp(profile.stereoConvergence, -1f, 1f) * maxConvergence);
 
-        if (logStats)
-            UpdateStats();
+        float scale = Mathf.Clamp(profile.panelScale, 0.5f, 2f);
+        panel.localScale = panelBaseScale * scale;
+
+        if (statsText.gameObject.activeSelf != profile.showStats)
+            statsText.gameObject.SetActive(profile.showStats);
+
+        UpdateStats(profile.showStats);
+    }
+
+    private TMP_Text CreateStatsText()
+    {
+        var go = new GameObject("StatsText", typeof(RectTransform));
+        var rect = (RectTransform)go.transform;
+        rect.SetParent(image.transform, false);
+        go.layer = image.gameObject.layer;
+        rect.anchorMin = new Vector2(0f, 1f);
+        rect.anchorMax = new Vector2(1f, 1f);
+        rect.pivot = new Vector2(0f, 1f);
+        rect.anchoredPosition = new Vector2(10f, -8f);
+        rect.sizeDelta = new Vector2(-20f, 30f);
+
+        var text = go.AddComponent<TextMeshProUGUI>();
+        var font = Resources.Load<TMP_FontAsset>("Fonts & Materials/Roboto-Bold SDF");
+        if (font != null) text.font = font;
+        text.enableAutoSizing = true;
+        text.fontSizeMin = 4f;
+        text.fontSizeMax = 18f;
+        text.overflowMode = TextOverflowModes.Truncate;
+        text.fontStyle = FontStyles.Normal;
+        text.color = new Color(0.9f, 1f, 0.6f, 1f);
+        text.alignment = TextAlignmentOptions.TopLeft;
+        text.raycastTarget = false;
+        text.textWrappingMode = TextWrappingModes.NoWrap;
+        return text;
     }
 
     private static Texture2D CreateTexture()
@@ -185,19 +241,28 @@ public class CameraOneStreamer : MonoBehaviour
         UnityEngine.Debug.Log($"CameraOneStreamer: image size {width}x{height}");
     }
 
-    private void UpdateStats()
+    private void UpdateStats(bool overlay)
     {
         statsTimer += Time.unscaledDeltaTime;
-        if (statsTimer < statsInterval) return;
+        float window = overlay ? 1f : statsInterval;
+        if (statsTimer < window) return;
 
         string left = FormatStats(leftReceiver, statsTimer);
         string right = FormatStats(rightReceiver, statsTimer);
-        if (left != null || right != null)
+        double avgDecode = decodedFrames > 0 ? decodeMilliseconds / decodedFrames : 0;
+        string summary =
+            $"{(stereoActive ? "stereo" : "mono")} {currentSize.x}x{currentSize.y} | " +
+            $"L {left ?? "-"} | R {right ?? "-"} | decode {avgDecode:F1} ms | app {1f / Time.smoothDeltaTime:F0} fps";
+
+        LastStats = summary;
+        if (overlay)
+            statsText.text = summary;
+
+        logTimer += statsTimer;
+        if (logStats && logTimer >= statsInterval && (left != null || right != null))
         {
-            double avgDecode = decodedFrames > 0 ? decodeMilliseconds / decodedFrames : 0;
-            UnityEngine.Debug.Log(
-                $"CameraOneStreamer: {(stereoActive ? "stereo" : "mono")} {currentSize.x}x{currentSize.y} | " +
-                $"L {left ?? "-"} | R {right ?? "-"} | decode {avgDecode:F1} ms/frame | app {1f / Time.smoothDeltaTime:F0} fps");
+            UnityEngine.Debug.Log("CameraOneStreamer: " + summary);
+            logTimer = 0f;
         }
 
         statsTimer = 0f;
@@ -210,7 +275,7 @@ public class CameraOneStreamer : MonoBehaviour
         if (receiver == null) return null;
         receiver.TakeStats(out int received, out int skipped);
         if (received == 0) return null;
-        return $"{received / seconds:F1} fps (skipped {skipped})";
+        return $"{received / seconds:F1} fps, skip {skipped}";
     }
 
     void OnDestroy()
