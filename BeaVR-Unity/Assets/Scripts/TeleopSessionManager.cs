@@ -251,7 +251,6 @@ public class TeleopSessionManager : MonoBehaviour
             if (pointerLaser != null && pointerLaser.lineRenderer != null && pointerLaser.lineRenderer.enabled)
                 pointerLaser.lineRenderer.SetPosition(1, hit);
         }
-        }
         if (pointerDot != null && pointerDot.gameObject.activeSelf != hitPanel)
             pointerDot.gameObject.SetActive(hitPanel);
 
