@@ -84,15 +84,16 @@ public class VideoPreview : MonoBehaviour
     private void FitStats(float imageHeight)
     {
         RectTransform rect = statsText.rectTransform;
-        rect.anchorMin = new Vector2(0f, 1f);
-        rect.anchorMax = new Vector2(1f, 1f);
-        rect.pivot = new Vector2(0f, 1f);
+        // Bottom-left, half the panel width, instead of the full top edge.
+        rect.anchorMin = new Vector2(0f, 0f);
+        rect.anchorMax = new Vector2(0.5f, 0f);
+        rect.pivot = new Vector2(0f, 0f);
         float margin = imageHeight * 0.04f;
-        rect.anchoredPosition = new Vector2(margin, -margin);
-        rect.sizeDelta = new Vector2(-margin * 2f, imageHeight * 0.12f);
+        rect.anchoredPosition = new Vector2(margin, margin);
+        rect.sizeDelta = new Vector2(-margin * 2f, imageHeight * 0.09f);
         statsText.enableAutoSizing = true;
         statsText.fontSizeMin = 0.1f;
-        statsText.fontSizeMax = imageHeight * 0.1f;
+        statsText.fontSizeMax = imageHeight * 0.07f;
         statsText.textWrappingMode = TextWrappingModes.NoWrap;
         statsText.overflowMode = TextOverflowModes.Truncate;
     }

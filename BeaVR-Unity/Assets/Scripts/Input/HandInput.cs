@@ -166,13 +166,24 @@ public static class HandInput
 
     public static bool IsMenuGestureHeld()
     {
-        MetaAimHand aim = MetaAimHand.left;
-        if (aim != null && aim.added)
-        {
-            var flags = (MetaAimFlags)aim.aimFlags.ReadValue();
-            if ((flags & MetaAimFlags.SystemGesture) != 0 && (flags & MetaAimFlags.IndexPinching) != 0) return true;
-        }
+        // Don't rely on the MetaAimFlags.IndexPinching flag here: the runtime stops reporting it
+        // once SystemGesture takes over the pinch, so it never holds true for the gesture's
+        // duration. Detect the pinch directly from the hand joints instead.
+        if (IsSystemGestureActive(left: true) && IsPinching(left: true)) return true;
         return IsMenuPressed();
+    }
+
+    public static bool IsPinching(bool left, float thresholdMeters = 0.02f)
+    {
+        var s = Subsystem;
+        if (s == null) return false;
+        XRHand hand = left ? s.leftHand : s.rightHand;
+        if (!hand.isTracked) return false;
+
+        if (!hand.GetJoint(XRHandJointID.ThumbTip).TryGetPose(out Pose thumbPose)) return false;
+        if (!hand.GetJoint(XRHandJointID.IndexTip).TryGetPose(out Pose indexPose)) return false;
+
+        return Vector3.Distance(thumbPose.position, indexPose.position) < thresholdMeters;
     }
 
     public static bool IsMenuPressed()
