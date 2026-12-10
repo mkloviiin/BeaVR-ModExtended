@@ -244,12 +244,6 @@ public class TeleopSessionManager : MonoBehaviour
                 Vector3 local = streamDisplayCanvas.transform.InverseTransformPoint(hit);
                 pointerDot.localPosition = new Vector3(local.x, local.y, local.z - 0.5f);
             }
-
-            // The panel is ~50 m away but the laser is only a few meters long; seen from the
-            // eyes (above the hand) the dot then looks far above the laser tip. Extend the line
-            // to the hit point so both read as one ray. Runs after SimpleLaser.Update.
-            if (pointerLaser != null && pointerLaser.lineRenderer != null && pointerLaser.lineRenderer.enabled)
-                pointerLaser.lineRenderer.SetPosition(1, hit);
         }
         if (pointerDot != null && pointerDot.gameObject.activeSelf != hitPanel)
             pointerDot.gameObject.SetActive(hitPanel);
@@ -411,9 +405,9 @@ public class TeleopSessionManager : MonoBehaviour
         if (streamBorder != null)
             streamBorder.color = isPaused ? Color.red : Color.green;
 
-        // Paused: enable the ray pointer so the exit button can be clicked with hand tracking
-        // (the system-gesture hold is unreliable, see issue #2) or with a controller.
-        ControlLaser(isPaused);
+        // No laser line during teleop, paused or not: while paused the white pointer dot
+        // (UpdateExitButtonPointer) shows where the right hand aims at the exit button.
+        ControlLaser(false);
         if (exitButton != null) exitButton.gameObject.SetActive(isPaused);
         if (pointerDot != null && !isPaused) pointerDot.gameObject.SetActive(false);
         // Require a fresh press after pausing, so a pinch/trigger held at that moment doesn't click.
